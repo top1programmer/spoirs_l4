@@ -129,8 +129,7 @@ class UDPServer:
 
     def process_packet(self, data):
         self.update_activity()
-
-        # 1) Кумулятивный ACK для download
+        # 1) ACK (download)
         if len(data) == 4:
             ack = struct.unpack('!I', data)[0]
             with self.state_lock:
@@ -141,34 +140,38 @@ class UDPServer:
                     st.retries = 0
             return
 
-        # 2) Попытка декодировать команду
-        try:
-            line = data.decode('utf-8').strip()
-        except UnicodeDecodeError:
-            self._handle_upload_data(data)
-            return
+        # 2) Попробуем распознать КОМАНДУ (строго!)
+        if data.endswith(b'\n'):
+            try:
+                line = data.decode('utf-8').strip()
+                parts = line.split(maxsplit=1)
+                cmd = parts[0].upper()
+                args = parts[1] if len(parts) > 1 else ''
 
-        parts = line.split(maxsplit=1)
-        cmd = parts[0].upper()
-        args = parts[1] if len(parts) > 1 else ''
+                if cmd == 'UPLOAD':
+                    self.handle_upload(args)
+                    return
+                elif cmd == 'DOWNLOAD':
+                    self.handle_download(args)
+                    return
+                elif cmd == 'TIME':
+                    self.send_ok(time.strftime('%Y-%m-%d %H:%M:%S'))
+                    return
+                elif cmd == 'ECHO':
+                    self.send_ok(args)
+                    return
 
-        if cmd == 'UPLOAD':
-            self.handle_upload(args)
-        elif cmd == 'DOWNLOAD':
-            self.handle_download(args)
-        elif cmd == 'TIME':
-            self.send_ok(time.strftime('%Y-%m-%d %H:%M:%S'))
-        elif cmd == 'ECHO':
-            self.send_ok(args)
-        else:
-            self.send_error('unknown command')
+            except Exception:
+                pass
+
+        # 3) ВСЁ ОСТАЛЬНО — ЭТО UPLOAD DATA
+        self._handle_upload_data(data)
 
     def _handle_upload_data(self, raw):
         if len(raw) < 4:
             return
         seq = struct.unpack('!I', raw[:4])[0]
         chunk = raw[4:]
-
         with self.state_lock:
             st = self.upload_state
             if not st or st.finished:
@@ -203,10 +206,11 @@ class UDPServer:
         expected_seq = offset // UDP_DATA_SIZE
         total_packets = self.packet_count(filesize)
 
-        self.upload_state = UploadState(
-            self.client_addr, temp_path, filesize, offset,
-            expected_seq, total_packets
-        )
+        with self.state_lock:
+            self.upload_state = UploadState(
+                self.client_addr, temp_path, filesize, offset,
+                expected_seq, total_packets
+            )
         self.send_ok(str(expected_seq))
 
     def parse_upload_args(self, args):

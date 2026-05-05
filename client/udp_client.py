@@ -176,7 +176,9 @@ class UDPClient:
 
         for _ in range(2048):
             try:
-                data, _ = self.recvfrom()
+                data, addr = self.recvfrom()
+                if addr != self.addr:
+                    continue
             except socket.timeout:
                 break
 
